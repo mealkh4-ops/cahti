@@ -1,0 +1,23 @@
+import os
+from dotenv import load_dotenv
+load_dotenv()
+BOT_TOKEN=os.getenv("BOT_TOKEN","")
+ADMIN_ID=int(os.getenv("ADMIN_ID","0"))
+CARD_NUMBER=os.getenv("CARD_NUMBER","")
+CARD_HOLDER=os.getenv("CARD_HOLDER","")
+SUBSCRIPTION_PRICE=int(os.getenv("SUBSCRIPTION_PRICE","99000"))
+SUBSCRIPTION_DAYS=30
+REFERRAL_BONUS=int(os.getenv("REFERRAL_BONUS","50000"))
+MIN_WITHDRAW=int(os.getenv("MIN_WITHDRAW","100000"))
+SUPPORT_USERNAME=os.getenv("SUPPORT_USERNAME","support").lstrip("@")
+MAX_PDF_PAGES=int(os.getenv("MAX_PDF_PAGES","30"))
+MAX_UPLOAD_MB=int(os.getenv("MAX_UPLOAD_MB","25"))
+POLL_TIMEOUT=int(os.getenv("POLL_TIMEOUT","30"))
+UPDATE_WORKERS=int(os.getenv("UPDATE_WORKERS","100"))
+FILE_WORKERS=int(os.getenv("FILE_WORKERS","100"))
+KONKUR_EXPERIMENTAL_DATE=os.getenv("KONKUR_EXPERIMENTAL_DATE","")
+KONKUR_MATH_DATE=os.getenv("KONKUR_MATH_DATE","")
+KONKUR_HUMANITIES_DATE=os.getenv("KONKUR_HUMANITIES_DATE","")
+KONKUR_ISLAMIC_DATE=os.getenv("KONKUR_ISLAMIC_DATE","")
+TIZHOOSHAN_DATE=os.getenv("TIZHOOSHAN_DATE","")
+BOT_USERNAME=os.getenv("BOT_USERNAME","hamyarr_bot")

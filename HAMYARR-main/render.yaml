@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: hamyar-bot
+    runtime: docker
+    rootDir: hamyar
+    dockerfilePath: Dockerfile
+    plan: free
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: BOT_USERNAME
+        value: hamyarr_bot
+      - key: CARD_NUMBER
+        sync: false
+      - key: CARD_HOLDER
+        sync: false
+      - key: SUBSCRIPTION_PRICE
+        value: "99000"
+      - key: SUPPORT_USERNAME
+        sync: false
+      # Attach a persistent Render disk mounted at /var/data; the free plan does not provide persistent disks.
+      - key: DATABASE_PATH
+        value: /var/data/fileyar.db
+      - key: UPDATE_WORKERS
+        value: "100"
+      - key: FILE_WORKERS
+        value: "100"
+      - key: MAX_PDF_PAGES
+        value: "30"
+      - key: MAX_UPLOAD_MB
+        value: "25"
+      - key: TIZHOOSHAN_DATE
+        sync: false
+      - key: KONKUR_EXPERIMENTAL_DATE
+        sync: false
+      - key: KONKUR_MATH_DATE
+        sync: false
+      - key: KONKUR_HUMANITIES_DATE
+        sync: false
+      - key: KONKUR_ISLAMIC_DATE
+        sync: false
