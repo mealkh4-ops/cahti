@@ -3,6 +3,7 @@ main = "src/index.js"
 compatibility_date = "2026-12-20"
 compatibility_flags = ["nodejs_compat"]
 
+
 [[kv_namespaces]]
 binding = "SESSIONS"
 id = "86c704cd5c884a6b93c831789e74b6bc"
