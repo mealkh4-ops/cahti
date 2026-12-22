@@ -1,320 +1,426 @@
-import { Jimp, BlendMode } from "jimp";
+const API = "https://api.splus.ir/bot";
+const FASTSAVER = "https://api.fastsaver.io/v1/fetch";
+const MAX_YOUTUBE_DURATION = 20 * 60;
+const FREE_LIMIT = 20;
+// Process-local memory only: data is temporary and may reset between Worker isolates.
+const USERS = new Map();
+const QUOTAS = new Map();
+const ACTIVITY = new Map();
+const MESSAGE_LOGS = new Map();
+const MAX_VIDEO = 50 * 1024 * 1024;
+const MAX_PHOTO = 10 * 1024 * 1024;
 
-const API_ROOT = "https://api.splus.ir/bot";
-const FILE_ROOT = "https://api.splus.ir/file/bot";
-const MAX_PHOTOS = 20;
-const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
-const SESSION_TTL = 86400;
+const BTN_PRICES = "💰 نرخ دلار و طلا";
+const BTN_CREATOR = "👨‍💻 اطلاعات سازنده";
+const BTN_BACK = "🔙 بازگشت به منو";
+const MAIN_MENU = {
+  keyboard: [[{text: BTN_PRICES}], [{text: BTN_CREATOR}]],
+  resize_keyboard: true,
+  one_time_keyboard: false
+};
 
-const MENU = `لطفاً حالت پردازش را انتخاب کنید:
-
-1️⃣ فقط واترمارک (بدون تغییر رنگ و نور)
-2️⃣ واترمارک + فیلتر (کنتراست +۱۰٪، اشباع +۱۵٪، روشنایی +۱۰٪)
-
-عدد ۱ یا ۲ را بفرستید.`;
-
-function api(env, method) {
-  return `${API_ROOT}${env.SOROUSH_BOT_TOKEN}/${method}`;
-}
-
-async function callApi(env, method, body) {
-  const response = await fetch(api(env, method), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body)
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok || !data || data.ok === false) {
-    throw new Error(`${method} failed (HTTP ${response.status}): ${JSON.stringify(data)}`);
-  }
-  return data.result;
-}
-
-async function sendText(env, chatId, text) {
-  return callApi(env, "sendMessage", { chat_id: chatId, text });
-}
-
-async function getSession(env, chatId) {
-  return env.SESSIONS.get(`u:${chatId}`, "json");
-}
-
-async function putSession(env, chatId, session) {
-  await env.SESSIONS.put(`u:${chatId}`, JSON.stringify(session), {
-    expirationTtl: SESSION_TTL
+function json(data, status=200) {
+  return new Response(JSON.stringify(data), {
+    status, headers: {"content-type":"application/json; charset=utf-8"}
   });
 }
-
-async function clearSession(env, chatId) {
-  await env.SESSIONS.delete(`u:${chatId}`);
+function text(data, status=200) {
+  return new Response(data, {status, headers: {"content-type":"text/plain; charset=utf-8"}});
 }
-
-async function getFileBytes(env, fileId) {
-  const meta = await callApi(env, "getFile", { file_id: fileId });
-  if (!meta?.file_path) throw new Error("Soroush getFile did not return file_path");
-  if (meta.file_size && meta.file_size > MAX_IMAGE_BYTES) {
-    throw new Error("File exceeds configured size limit");
-  }
-
-  const response = await fetch(`${FILE_ROOT}${env.SOROUSH_BOT_TOKEN}/${meta.file_path}`);
-  if (!response.ok) throw new Error(`File download failed: HTTP ${response.status}`);
-
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > MAX_IMAGE_BYTES) throw new Error("Downloaded file is too large");
-  return bytes;
+function tehranDate() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone:"Asia/Tehran", year:"numeric", month:"2-digit", day:"2-digit"
+  }).format(new Date());
 }
-
-function clamp(value) {
-  return Math.max(0, Math.min(255, value));
+function tehranDateTime() {
+  return new Intl.DateTimeFormat("fa-IR", {
+    timeZone:"Asia/Tehran", dateStyle:"full", timeStyle:"medium"
+  }).format(new Date());
 }
-
-function adjustSaturation(image, factor) {
-  const data = image.bitmap.data;
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i], g = data[i + 1], b = data[i + 2];
-    const gray = 0.299 * r + 0.587 * g + 0.114 * b;
-    data[i] = clamp(gray + (r - gray) * factor);
-    data[i + 1] = clamp(gray + (g - gray) * factor);
-    data[i + 2] = clamp(gray + (b - gray) * factor);
-  }
-  return image;
+function greeting() {
+  const h = Number(new Intl.DateTimeFormat("en-US", {
+    timeZone:"Asia/Tehran", hour:"2-digit", hourCycle:"h23"
+  }).format(new Date()));
+  if (h >= 5 && h < 12) return "صبح بخیر";
+  if (h >= 12 && h < 17) return "ظهر بخیر";
+  if (h >= 17 && h < 21) return "عصر بخیر";
+  return "شب بخیر";
 }
-
-function adjustContrast(image, factor) {
-  const data = image.bitmap.data;
-  for (let i = 0; i < data.length; i += 4) {
-    for (let c = 0; c < 3; c++) data[i + c] = clamp((data[i + c] - 128) * factor + 128);
-  }
-  return image;
+function normalizeInstagram(link) {
+  return link.trim().replace(/[.,!?،؛)\]}>\"']+$/g, "").split("?")[0].split("#")[0]
+    .replace(/^(?!https?:\/\/)/i, "https://");
 }
-
-function adjustBrightness(image, factor) {
-  const data = image.bitmap.data;
-  for (let i = 0; i < data.length; i += 4) {
-    for (let c = 0; c < 3; c++) data[i + c] = clamp(data[i + c] * factor);
-  }
-  return image;
+function extractInstagramLinks(value) {
+  const re = /(?:https?:\/\/)?(?:www\.)?instagram\.com\/(?:reel|reels|p|tv|stories)\/[^\s<>"']+/ig;
+  return [...new Set([...(value || "").matchAll(re)].map(m => normalizeInstagram(m[0])))];
 }
-
-async function makeImage(env, photoId, watermarkBytes, filtered) {
-  const [photoBytes, base, watermark] = await (async () => {
-    const bytes = await getFileBytes(env, photoId);
-    return [bytes, await Jimp.read(bytes), await Jimp.read(watermarkBytes)];
-  })();
-
-  if (!base.bitmap.width || !base.bitmap.height || !watermark.bitmap.width) {
-    throw new Error("Invalid image dimensions");
-  }
-
-  // Keep the processing bounded to avoid excessive Worker memory use.
-  if (base.bitmap.width * base.bitmap.height > 16_000_000) {
-    throw new Error("Image dimensions exceed the processing limit");
-  }
-
-  if (filtered) {
-    adjustContrast(base, 1.10);
-    adjustSaturation(base, 1.15);
-    adjustBrightness(base, 1.10);
-  }
-
-  const targetWidth = Math.max(1, Math.round(base.bitmap.width * 0.12));
-  const targetHeight = Math.max(1, Math.round(
-    watermark.bitmap.height * targetWidth / watermark.bitmap.width
-  ));
-  watermark.resize({ w: targetWidth, h: targetHeight });
-
-  const x = Math.round((base.bitmap.width - watermark.bitmap.width) / 2);
-  const y = Math.max(
-    0,
-    base.bitmap.height - watermark.bitmap.height - Math.round(base.bitmap.height * 0.03)
-  );
-
-  base.composite(watermark, x, y, {
-    mode: BlendMode.SRC_OVER,
-    opacitySource: 1,
-    opacityDest: 1
+function isInstagram(value) {
+  return /(?:https?:\/\/)?(?:www\.)?instagram\.com\/(?:reel|reels|p|tv|stories)\//i.test(value || "");
+}
+function extractYouTubeUrl(value) {
+  const match = String(value || "").match(/https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=[\w-]+|shorts\/[\w-]+|live\/[\w-]+)|youtu\.be\/[\w-]+)/i);
+  return match ? match[0].replace(/[.,!?،؛)\]}>\"']+$/g, "") : null;
+}
+async function splus(env, method, params={}) {
+  const res = await fetch(`${API}${env.BOT_TOKEN}/${method}`, {
+    method:"POST",
+    headers:{"content-type":"application/json"},
+    body:JSON.stringify(params)
   });
-
-  return base.getBuffer("image/jpeg", { quality: 90 });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) return {ok:false, description:`HTTP ${res.status}`, ...body};
+  return body;
 }
-
-async function sendPhoto(env, chatId, bytes, index) {
+async function send(env, chat_id, message, reply_to_message_id=null, reply_markup=null) {
+  const p = {chat_id, text:message};
+  if (reply_to_message_id) p.reply_to_message_id = reply_to_message_id;
+  if (reply_markup) p.reply_markup = reply_markup;
+  return splus(env, "sendMessage", p);
+}
+async function deleteMessage(env, chat_id, message_id) {
+  return splus(env, "deleteMessage", {chat_id, message_id});
+}
+async function ensureUser(env, chat) {
+  const id = String(chat.id);
+  const old = USERS.get(id);
+  USERS.set(id, {
+    chat_id:id, first_name:chat.first_name || old?.first_name || "",
+    username:chat.username || old?.username || "", is_blocked:old?.is_blocked || false,
+    created_at:old?.created_at || new Date().toISOString()
+  });
+  return !old;
+}
+async function userBlocked(env, id) { return !!USERS.get(String(id))?.is_blocked; }
+function quotaKey(id) { return `${String(id)}:${tehranDate()}`; }
+async function quotaUsed(env, id) { return QUOTAS.get(quotaKey(id)) || 0; }
+async function consumeQuota(env, id) {
+  const key = quotaKey(id), used = QUOTAS.get(key) || 0;
+  if (used >= FREE_LIMIT) return false;
+  QUOTAS.set(key, used + 1);
+  return true;
+}
+async function refundQuota(env, id) {
+  const key = quotaKey(id);
+  QUOTAS.set(key, Math.max(0, (QUOTAS.get(key) || 0) - 1));
+}
+async function remaining(env, id) { return Math.max(0, FREE_LIMIT - await quotaUsed(env,id)); }
+async function logMessage(env, id, value) {
+  const key=String(id), list=MESSAGE_LOGS.get(key) || [];
+  list.unshift({message_text:String(value || "").slice(0,500),created_at:new Date().toISOString()});
+  MESSAGE_LOGS.set(key,list.slice(0,100));
+}
+function logActivity(id, url) {
+  const key=String(id), list=ACTIVITY.get(key) || [];
+  list.unshift({url,created_at:new Date().toISOString()});
+  ACTIVITY.set(key,list.slice(0,100));
+}
+async function prices() {
+  try {
+    const r = await fetch("https://call1.tgju.org/ajax.json", {
+      headers:{"user-agent":"Mozilla/5.0"}
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const c = (await r.json()).current || {};
+    const find = (...keys) => {
+      for (const k of keys) if (c[k]?.p && c[k].p !== "0") return c[k].p;
+      return "—";
+    };
+    return `💰 قیمت‌های لحظه‌ای
+───────────────
+💵 دلار: ${find("price_dollar_rl","dollar_rl")} ریال
+───────────────
+🥇 گرم طلا: ${find("geram18")} ریال
+🪙 سکه: ${find("sekke_emami","sekee")} ریال
+🪙 نیم: ${find("sekke_nim","nim")} ریال
+🪙 ربع: ${find("sekke_rob","rob")} ریال
+───────────────
+🕐 ${tehranDateTime()}`;
+  } catch (e) {
+    console.log("PRICE_ERROR", String(e));
+    return "⚠️ دریافت قیمت‌ها در حال حاضر امکان‌پذیر نیست.";
+  }
+}
+async function fetchFastSaver(env, url) {
+  const r = await fetch(`${FASTSAVER}?url=${encodeURIComponent(url)}`, {
+    headers:{"X-Api-Key":env.FASTSAVER_API_KEY}
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok || !body.ok) {
+    throw new Error(body.detail || body.error || body.message || `FastSaver HTTP ${r.status}`);
+  }
+  return body;
+}
+function classify(data) {
+  const general = data.caption || data.title || "";
+  if (data.type === "album") {
+    return (data.items || []).filter(x => x.download_url).map((x,i) => ({
+      url:x.download_url, type:x.type || "video", caption:x.caption || (i===0 ? general : "")
+    }));
+  }
+  if (data.download_url) {
+    return [{url:data.download_url, type:(data.type==="image" || data.type==="photo")?"image":"video", caption:general}];
+  }
+  return [];
+}
+async function sendMedia(env, chatId, item, replyId) {
+  const video = item.type === "video";
+  const limit = video ? MAX_VIDEO : MAX_PHOTO;
+  const kind = video ? "ویدیو" : "تصویر";
+  const media = await fetch(item.url, {headers:{"user-agent":"Mozilla/5.0"}});
+  if (!media.ok) throw new Error(`خطای دریافت فایل: HTTP ${media.status}`);
+  const contentType = (media.headers.get("content-type") || "").toLowerCase();
+  if (contentType && !(video ? contentType.startsWith("video/") || contentType.includes("octet-stream")
+                                  : contentType.startsWith("image/") || contentType.includes("octet-stream"))) {
+    throw new Error(`نوع فایل دریافتی با ${kind} هم‌خوانی ندارد.`);
+  }
+  const declared = Number(media.headers.get("content-length") || 0);
+  if (declared > limit) throw new Error(`حجم ${kind} بیش از ${limit/1024/1024} مگابایت است.`);
+  const bytes = await media.arrayBuffer();
+  if (!bytes.byteLength) throw new Error(`فایل ${kind} خالی است.`);
+  if (bytes.byteLength > limit) throw new Error(`حجم ${kind} بیش از ${limit/1024/1024} مگابایت است.`);
   const form = new FormData();
   form.set("chat_id", String(chatId));
-  form.set("photo", new File([bytes], `watermarked-${index}.jpg`, {
-    type: "image/jpeg"
-  }));
-
-  const response = await fetch(api(env, "sendPhoto"), {
-    method: "POST",
-    body: form
+  if (item.caption) form.set("caption", String(item.caption).slice(0,1000));
+  if (replyId) form.set("reply_to_message_id", String(replyId));
+  const mime = contentType.startsWith(video ? "video/" : "image/")
+    ? contentType.split(";")[0] : (video ? "video/mp4" : "image/jpeg");
+  form.set(video ? "video" : "photo", new File([bytes], video ? "video.mp4" : "photo.jpg", {type:mime}));
+  const r = await fetch(`${API}${env.BOT_TOKEN}/${video ? "sendVideo" : "sendPhoto"}`, {
+    method:"POST", body:form
   });
-  const data = await response.json().catch(() => null);
-  if (!response.ok || !data || data.ok === false) {
-    throw new Error(`sendPhoto failed (HTTP ${response.status}): ${JSON.stringify(data)}`);
+  const result = await r.json().catch(() => ({}));
+  if (!r.ok || !result.ok) throw new Error(result.description || `ارسال ${kind} ناموفق بود.`);
+  return result;
+}
+async function processInstagram(env, chatId, url, messageId) {
+  if (!(await consumeQuota(env, chatId))) {
+    await send(env, chatId,
+      `⛔ سهمیه دانلود امروز شما تمام شده است.\n\n🔋 محدودیت روزانه: ${FREE_LIMIT} دانلود\n🕛 سهمیه در ساعت ۰۰:۰۰ به وقت تهران شارژ می‌شود.`,
+      messageId, MAIN_MENU);
+    return;
+  }
+  let success = false;
+  try {
+    const progress = await send(env, chatId, "📥 در حال دریافت و ارسال محتوا...", messageId);
+    const progressId = progress?.result?.message_id;
+    const data = await fetchFastSaver(env, url);
+    const items = classify(data);
+    if (!items.length) throw new Error("محتوایی برای این لینک پیدا نشد.");
+    for (const item of items) await sendMedia(env, chatId, item, messageId);
+    success = true;
+    logActivity(chatId, url);
+    await send(env, chatId,
+      `✅ دریافت و ارسال محتوا با موفقیت انجام شد.\n\n🔋 سهمیه باقی‌مانده امروز: ${await remaining(env,chatId)} از ${FREE_LIMIT}`,
+      messageId, MAIN_MENU);
+    if (progressId) await deleteMessage(env, chatId, progressId);
+  } catch (e) {
+    await refundQuota(env, chatId);
+    console.log("INSTAGRAM_ERROR", String(e));
+    await send(env, chatId,
+      `⚠️ دریافت یا ارسال محتوا ناموفق بود.\n${String(e.message || e).slice(0,500)}\nسهمیه دانلود شما کسر نشد.\n\n🔁 لطفاً دوباره تلاش کنید.`,
+      messageId, MAIN_MENU);
   }
 }
 
-async function processBatch(env, chatId, session) {
-  let sent = 0;
-  let failed = 0;
-
+// YouTube flow via FastSaver API. Use only videos the requester owns or is authorized to download.
+async function fastSaverYouTubeInfo(env, url) {
+  const endpoint = `https://api.fastsaver.io/v1/youtube/info?url=${encodeURIComponent(url)}`;
+  const response = await fetch(endpoint, {headers:{"X-Api-Key":env.FASTSAVER_API_KEY}});
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || !body.ok) {
+    const detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail || body);
+    throw new Error(detail || `FastSaver info HTTP ${response.status}`);
+  }
+  return body;
+}
+async function fastSaverYouTubeDownload(env, url, format) {
+  const response = await fetch("https://api.fastsaver.io/v1/youtube/download", {
+    method:"POST",
+    headers:{"X-Api-Key":env.FASTSAVER_API_KEY,"content-type":"application/json"},
+    body:JSON.stringify({url, format})
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || !body.ok) {
+    const detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail || body);
+    throw new Error(detail || `FastSaver download HTTP ${response.status}`);
+  }
+  return body;
+}
+async function processYouTube(env, chatId, url, messageId) {
+  if (!env.FASTSAVER_API_KEY) {
+    await send(env, chatId, "⚠️ کلید FASTSAVER_API_KEY در تنظیمات Worker ثبت نشده است.", messageId, MAIN_MENU);
+    return;
+  }
+  if (!(await consumeQuota(env, chatId))) {
+    await send(env, chatId,
+      `⛔ سهمیه دانلود امروز شما تمام شده است.\n\n🔋 محدودیت روزانه: ${FREE_LIMIT} دانلود\n🕛 سهمیه در ساعت ۰۰:۰۰ به وقت تهران شارژ می‌شود.`,
+      messageId, MAIN_MENU);
+    return;
+  }
+  let progressId = null;
   try {
-    await sendText(env, chatId, `⏳ پردازش ${session.photos.length} تصویر شروع شد...`);
-    const watermarkBytes = await getFileBytes(env, session.watermark);
+    const progress = await send(env, chatId, "🔎 در حال بررسی مدت و حجم ویدئو...", messageId);
+    progressId = progress?.result?.message_id || null;
 
-    for (let i = 0; i < session.photos.length; i++) {
-      try {
-        const output = await makeImage(
-          env,
-          session.photos[i],
-          watermarkBytes,
-          session.mode === "wm_filter"
-        );
-        await sendPhoto(env, chatId, output, i + 1);
-        sent++;
-      } catch (error) {
-        failed++;
-        console.error("IMAGE_PROCESS_ERROR", i + 1, error?.message || error);
-      }
+    const info = await fastSaverYouTubeInfo(env, url);
+    if (info.is_post) throw new Error("این لینک پست انجمن یوتیوب است، نه ویدئوی معمولی؛ فعلاً فقط ویدئوهای معمولی پشتیبانی می‌شوند.");
+    const duration = Number(info.duration);
+    if (!Number.isFinite(duration) || duration < 0) throw new Error("مدت‌زمان ویدئو از FastSaver دریافت نشد.");
+    if (duration > MAX_YOUTUBE_DURATION) throw new Error("⛔ مدت ویدئو بیشتر از ۲۰ دقیقه است؛ دانلود و ارسال انجام نمی‌شود.");
+
+    const formats = Array.isArray(info.formats) ? info.formats : [];
+    const findFormat = (name) => formats.find(x => String(x.format || "").toLowerCase() === name && (x.type === "video" || !x.type));
+    const f720 = findFormat("720p");
+    const f480 = findFormat("480p");
+    const size720 = Number(f720?.filesize || 0);
+    const size480 = Number(f480?.filesize || 0);
+    let selected = null;
+    if (f720 && (!size720 || size720 <= MAX_VIDEO)) selected = "720p";
+    else if (f480 && (!size480 || size480 <= MAX_VIDEO)) selected = "480p";
+
+    if (!selected) {
+      const biggestKnown = Math.max(size720, size480);
+      const sizeText = biggestKnown ? `${(biggestKnown / 1024 / 1024).toFixed(1)} مگابایت` : "بیش از ۵۰ مگابایت یا نامشخص";
+      await refundQuota(env, chatId);
+      await send(env, chatId,
+        `⚠️ حجم ویدئو در کیفیت‌های ۷۲۰ و ۴۸۰ مناسب ارسال نیست.\nحجم گزارش‌شده: ${sizeText}\n\nبه همین دلیل هیچ فایلی آپلود نشد و سهمیه شما کسر نشد.`,
+        messageId, MAIN_MENU);
+      return;
     }
 
-    await sendText(
-      env,
-      chatId,
-      `✅ پردازش پایان یافت.\nارسال موفق: ${sent}\nناموفق: ${failed}\n\nبرای شروع دوباره /start را بفرستید.`
-    );
-  } catch (error) {
-    console.error("BATCH_ERROR", error?.stack || error);
-    try {
-      await sendText(env, chatId, "❌ پردازش انجام نشد. لطفاً دوباره /start را بفرستید.");
-    } catch {}
+    const downloaded = await fastSaverYouTubeDownload(env, url, selected);
+    const actualDuration = Number(downloaded.duration || duration);
+    if (actualDuration > MAX_YOUTUBE_DURATION) throw new Error("⛔ مدت ویدئو بیشتر از ۲۰ دقیقه است؛ ارسال انجام نمی‌شود.");
+    if (!downloaded.download_url) throw new Error("FastSaver لینک مستقیم فایل را برنگرداند.");
+
+    const selectedFormat = selected;
+    await sendMedia(env, chatId, {
+      url:downloaded.download_url, type:"video",
+      caption:String(info.title || downloaded.filename || `ویدئوی یوتیوب (${selectedFormat})`).slice(0,900)
+    }, messageId);
+    logActivity(chatId, url);
+    await send(env, chatId,
+      `✅ ویدئو با کیفیت ${selectedFormat} ارسال شد.\n\n🔋 سهمیه باقی‌مانده امروز: ${await remaining(env,chatId)} از ${FREE_LIMIT}`,
+      messageId, MAIN_MENU);
+  } catch (e) {
+    await refundQuota(env, chatId);
+    console.log("YOUTUBE_ERROR", String(e));
+    const message = String(e.message || e);
+    const friendly = /بیش از 50|بیش از ۵۰|حجم .*بیش/i.test(message)
+      ? `⚠️ حجم فایل از سقف ۵۰ مگابایت بیشتر است؛ آپلود انجام نشد.\n${message}`
+      : `⚠️ دریافت یا ارسال ویدئو ناموفق بود.\n${message.slice(0,400)}`;
+    await send(env, chatId, `${friendly}\nسهمیه دانلود شما کسر نشد.`, messageId, MAIN_MENU);
   } finally {
-    await clearSession(env, chatId);
+    if (progressId) await deleteMessage(env, chatId, progressId);
   }
 }
 
-function extractImageFileId(message) {
-  if (Array.isArray(message.photo) && message.photo.length) {
-    return message.photo[message.photo.length - 1].file_id;
+async function adminCommand(env, chatId, value, messageId) {
+  if (value === "/users") {
+    const users=[...USERS.values()].slice(-50);
+    const lines=["👥 کاربران حاضر در حافظه Worker","───────────────",`تعداد فعلی: ${USERS.size}`];
+    for (const u of users) lines.push(`${u.is_blocked ? "🚫":"✅"} ${u.first_name || "بدون نام"} | ID: ${u.chat_id} | باقی‌مانده: ${await remaining(env,u.chat_id)}`);
+    await send(env,chatId,lines.join("\n"),messageId); return true;
   }
-  if (message.document?.mime_type?.startsWith("image/")) {
-    return message.document.file_id;
+  if (value.startsWith("/block ") || value.startsWith("/unblock ")) {
+    const [cmd,id]=value.split(/\s+/,2), user=USERS.get(id);
+    if (!/^\d+$/.test(id || "")) await send(env,chatId,"شناسه کاربر معتبر نیست.",messageId);
+    else if (!user) await send(env,chatId,"⚠️ کاربر در حافظه فعلی پیدا نشد.",messageId);
+    else { user.is_blocked=cmd==="/block"; await send(env,chatId,"✅ انجام شد.",messageId); }
+    return true;
   }
-  return null;
+  if (value.startsWith("/send ")) {
+    const p=value.match(/^\/send\s+(\d+)\s+([\s\S]+)$/);
+    if (!p) await send(env,chatId,"فرمت: /send chatid متن پیام",messageId);
+    else { const r=await send(env,p[1],p[2]); await send(env,chatId,r.ok?"✅ پیام ارسال شد.":"⚠️ ارسال ناموفق بود.",messageId); }
+    return true;
+  }
+  if (value.startsWith("/all ")) {
+    const body=value.slice(5).trim();
+    if (!body) { await send(env,chatId,"فرمت: /all متن پیام",messageId); return true; }
+    const users=[...USERS.values()].filter(u=>!u.is_blocked).slice(0,80);
+    let ok=0,fail=0;
+    for (const u of users) { const r=await send(env,u.chat_id,body); if(r.ok)ok++;else fail++; }
+    await send(env,chatId,`📤 ارسال همگانی (کاربران شناخته‌شده در حافظه فعلی)\n✅ موفق: ${ok}\n⚠️ ناموفق: ${fail}`,messageId);
+    return true;
+  }
+  if (value.startsWith("/factor ")) {
+    const id=value.split(/\s+/)[1];
+    if (!/^\d+$/.test(id || "")) await send(env,chatId,"فرمت: /factor chatid",messageId);
+    else {
+      const a=(ACTIVITY.get(id)||[]).slice(0,30), m=(MESSAGE_LOGS.get(id)||[]).slice(0,30);
+      const lines=[`📊 فعالیت ثبت‌شده در حافظه فعلی کاربر ${id}`,"───────────────",`📥 دانلودها (${a.length}):`,...(a.length?a.map(x=>`• ${x.created_at} — ${x.url.slice(0,60)}`):["• بدون دانلود"]),"───────────────",`✍️ پیام‌ها (${m.length}):`,...(m.length?m.map(x=>`• ${x.created_at} — ${x.message_text.slice(0,60)}`):["• بدون پیام"])];
+      await send(env,chatId,lines.join("\n").slice(0,3500),messageId);
+    }
+    return true;
+  }
+  return false;
 }
-
-function ok() {
-  return new Response("ok", { status: 200 });
+async function handleMessage(env, message) {
+  const chat = message.chat || {};
+  const chatId = chat.id;
+  const messageId = message.message_id;
+  const value = (message.text || "").trim();
+  if (chatId == null || messageId == null || !value) return;
+  const isNew = await ensureUser(env,chat);
+  if (await userBlocked(env,chatId) && String(chatId)!==String(env.ADMIN_ID)) {
+    await send(env,chatId,"⛔ دسترسی شما به ربات مسدود شده است.",messageId); return;
+  }
+  if (!value.startsWith("/")) await logMessage(env,chatId,value);
+  if (String(chatId)===String(env.ADMIN_ID) && env.ADMIN_ID) {
+    if (await adminCommand(env,chatId,value,messageId)) return;
+  }
+  const youtubeUrl = extractYouTubeUrl(value);
+  if (youtubeUrl) { await processYouTube(env, chatId, youtubeUrl, messageId); return; }
+  if (isInstagram(value)) {
+    const links = extractInstagramLinks(value);
+    if (!links.length) { await send(env,chatId,"⚠️ لینک اینستاگرام معتبر تشخیص داده نشد.",messageId,MAIN_MENU); return; }
+    for (const link of links) await processInstagram(env,chatId,link,messageId);
+    return;
+  }
+  if (value.startsWith("/start")) {
+    const rem = await remaining(env,chatId);
+    const name = chat.first_name || "دوست عزیز";
+    const welcome = isNew
+      ? `${greeting()} ${name} عزیز 🌟\nبه ربات خوش آمدید!\n🕐 ${tehranDateTime()}\n───────────────\n🆓 سهمیه امروز: ${rem} از ${FREE_LIMIT} دانلود\n\n💡 لینک محتوای عمومی اینستاگرام یا لینک ویدئوی یوتیوبِ متعلق به خودتان/دارای مجوز را ارسال کنید تا بررسی شود.\n\nاز منوی زیر هم می‌توانید استفاده کنید:`
+      : `سلام دوباره ${name} 👋\n🆓 سهمیه امروز: ${rem} از ${FREE_LIMIT} دانلود\n\n💡 لینک اینستاگرام یا ویدئوی یوتیوبِ مجاز را ارسال کنید تا بررسی شود.`;
+    await send(env,chatId,welcome,messageId,MAIN_MENU); return;
+  }
+  if (value===BTN_BACK) { await send(env,chatId,"🏠 به منوی اصلی بازگشتید.",messageId,MAIN_MENU); return; }
+  if (value===BTN_PRICES) { await send(env,chatId,await prices(),messageId,MAIN_MENU); return; }
+  if (value===BTN_CREATOR) {
+    await send(env,chatId,"👨‍💻 اطلاعات سازنده\n───────────────\nتوسعه‌دهنده: @akh_133\n📩 ارتباط و پشتیبانی: @akh_133\n───────────────",messageId,MAIN_MENU); return;
+  }
+  await send(env,chatId,"⚠️ لطفاً یکی از گزینه‌های منو را انتخاب کنید.\n\n💡 برای دریافت محتوا، لینک اینستاگرام یا ویدئوی یوتیوبِ مجاز را ارسال کنید.",messageId,MAIN_MENU);
 }
-
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-
-    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
-      return new Response("Soroush watermark bot is running", { status: 200 });
+    if (url.pathname === "/" || url.pathname === "/health") {
+      return json({ok:true,service:"soroush-cloudflare-worker",time:new Date().toISOString()});
     }
-
-    // Soroush webhook does not need to send a custom HTTP header.
-    // The secret is part of the webhook URL path instead.
-    if (request.method !== "POST" || url.pathname !== `/webhook/${env.WEBHOOK_SECRET || "missing"}`) {
-      return new Response("Not found", { status: 404 });
+    if (url.pathname === "/setup" && request.method === "GET") {
+      const key = url.searchParams.get("key");
+      if (!env.SETUP_SECRET || key !== env.SETUP_SECRET) return text("Forbidden",403);
+      if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET) return text("Missing BOT_TOKEN or WEBHOOK_SECRET",500);
+      const webhookUrl = `${url.origin}/webhook/${env.WEBHOOK_SECRET}`;
+      const result = await splus(env,"setWebhook",{url:webhookUrl});
+      return json({webhook_url:webhookUrl,api_result:result},result.ok?200:502);
     }
-
-    if (!env.SOROUSH_BOT_TOKEN || !env.WEBHOOK_SECRET || !env.SESSIONS) {
-      return new Response("Worker is not configured", { status: 500 });
-    }
-
-    let update;
-    try {
-      update = await request.json();
-    } catch {
-      return new Response("Bad JSON", { status: 400 });
-    }
-
-    const message = update?.message;
-    if (!message?.chat?.id) return ok();
-
-    const chatId = message.chat.id;
-    const text = (message.text || "").trim();
-
-    try {
-      if (text === "/start") {
-        await putSession(env, chatId, {
-          photos: [],
-          watermark: null,
-          step: "choose_mode",
-          mode: null
-        });
-        await sendText(env, chatId, `سلام! 👋\n\n${MENU}`);
-        return ok();
-      }
-
-      let session = await getSession(env, chatId);
-      if (!session) {
-        await sendText(env, chatId, "لطفاً ابتدا /start را بفرستید.");
-        return ok();
-      }
-
-      if (session.step === "choose_mode") {
-        if (text === "1" || text === "۱") {
-          session.mode = "wm_only";
-          session.step = "collecting";
-          await putSession(env, chatId, session);
-          await sendText(env, chatId, "✅ حالت «فقط واترمارک» انتخاب شد.\n📸 تصاویر را ارسال کنید؛ پس از اتمام، ✅ را بفرستید.");
-        } else if (text === "2" || text === "۲") {
-          session.mode = "wm_filter";
-          session.step = "collecting";
-          await putSession(env, chatId, session);
-          await sendText(env, chatId, "✅ حالت «واترمارک + فیلتر» انتخاب شد.\n📸 تصاویر را ارسال کنید؛ پس از اتمام، ✅ را بفرستید.");
-        } else {
-          await sendText(env, chatId, `⚠️ فقط عدد ۱ یا ۲ را بفرستید.\n\n${MENU}`);
-        }
-        return ok();
-      }
-
-      if (session.step === "collecting" && text === "✅") {
-        if (!session.photos.length) {
-          await sendText(env, chatId, "هنوز تصویری ارسال نکرده‌اید.");
-        } else {
-          session.step = "waiting_watermark";
-          await putSession(env, chatId, session);
-          await sendText(env, chatId, "✅ دریافت شد. لطفاً تصویر واترمارک را به‌صورت فایل PNG ارسال کنید.");
-        }
-        return ok();
-      }
-
-      if (session.step === "waiting_watermark") {
-        if (!message.document || message.document.mime_type !== "image/png") {
-          await sendText(env, chatId, "⚠️ لطفاً واترمارک را به‌صورت فایل PNG ارسال کنید.");
-          return ok();
-        }
-        session.watermark = message.document.file_id;
-        session.step = "processing";
-        await putSession(env, chatId, session);
-        ctx.waitUntil(processBatch(env, chatId, session));
-        return ok();
-      }
-
-      if (session.step === "collecting") {
-        const fileId = extractImageFileId(message);
-        if (fileId) {
-          if (session.photos.length >= MAX_PHOTOS) {
-            await sendText(env, chatId, `حداکثر ${MAX_PHOTOS} تصویر در هر نوبت قابل پردازش است. برای پردازش این مجموعه، ✅ را بفرستید.`);
-            return ok();
-          }
-          session.photos.push(fileId);
-          await putSession(env, chatId, session);
-          await sendText(env, chatId, `📥 تصویر ${session.photos.length} دریافت شد.`);
+    if (url.pathname === `/webhook/${env.WEBHOOK_SECRET}` && request.method === "POST") {
+      let update;
+      try { update = await request.json(); } catch { return text("Invalid JSON",400); }
+      const message = update.message || update.edited_message;
+      if (message) {
+        try { await handleMessage(env,message); }
+        catch (e) {
+          console.log("HANDLE_ERROR",String(e));
+          const chatId = message.chat?.id;
+          if (chatId != null) await send(env,chatId,"⚠️ خطای داخلی رخ داد. لطفاً دوباره تلاش کنید.",message.message_id,MAIN_MENU);
         }
       }
-    } catch (error) {
-      console.error("UPDATE_ERROR", error?.stack || error);
-      try {
-        await sendText(env, chatId, "⚠️ خطایی رخ داد. لطفاً دوباره تلاش کنید یا /start را بفرستید.");
-      } catch {}
+      return json({ok:true});
     }
-
-    return ok();
+    return text("Not found",404);
   }
 };
